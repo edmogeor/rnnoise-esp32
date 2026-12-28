@@ -1,0 +1,42 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check the tag matches the package versions
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          grep -Fxq "version: \"$version\"" idf_component.yml
+          grep -Fxq "version=$version" library.properties
+      - name: Extract release notes
+        run: |
+          awk -v version="${GITHUB_REF_NAME#v}" '
+            index($0, "## [" version "]") == 1 { found = 1; next }
+            found && /^## / { exit }
+            found && NF { started = 1 }
+            started { print }
+            END { if (!started) exit 1 }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+      - name: Create release
+        run: |
+          case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release view "$GITHUB_REF_NAME" >/dev/null ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag $pre --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+        env:
+          GH_TOKEN: ${{ github.token }}

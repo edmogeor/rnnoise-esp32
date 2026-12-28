@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: RNNoise
+    url: https://github.com/xiph/rnnoise
+    about: For questions about the algorithm or its models, rather than this port.

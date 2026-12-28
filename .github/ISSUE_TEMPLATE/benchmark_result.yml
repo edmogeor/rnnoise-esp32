@@ -1,0 +1,45 @@
+name: Benchmark Result
+description: Share how fast it runs on your board
+title: "[Benchmark]: "
+labels: [benchmark]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. Run the benchmark on a real board, not an emulator.
+  - type: textarea
+    id: output
+    attributes:
+      label: Benchmark output
+      description: Paste everything from "SIMD kernels" or "heap used" to "done".
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: board
+    attributes:
+      label: Board or module
+      placeholder: ESP32-S3-WROOM-1-N16R8
+    validations:
+      required: true
+  - type: input
+    id: memory
+    attributes:
+      label: PSRAM type and speed
+      placeholder: Octal, 80 MHz
+    validations:
+      required: true
+  - type: input
+    id: framework
+    attributes:
+      label: ESP-IDF or Arduino core version
+      placeholder: ESP-IDF 5.5, or Arduino ESP32 3.3.12
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: rnnoise-esp32 version
+      placeholder: 0.1.0
+    validations:
+      required: true

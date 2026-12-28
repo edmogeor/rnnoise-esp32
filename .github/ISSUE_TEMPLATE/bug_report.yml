@@ -1,0 +1,50 @@
+name: Bug Report
+description: Report a problem with rnnoise-esp32
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check existing issues first. Audio must be 48 kHz mono, in frames of 480 samples scaled to +-32768.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe the problem and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the code that calls the library. For sound problems, a short recording before and after helps. Only share audio you are happy to make public.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Serial output
+      description: Include any crash backtrace. Remove Wi-Fi names, passwords and other private details.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: rnnoise-esp32 version
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: framework
+    attributes:
+      label: ESP-IDF or Arduino core version
+      placeholder: ESP-IDF 5.5, or Arduino ESP32 3.3.12
+    validations:
+      required: true
+  - type: input
+    id: board
+    attributes:
+      label: Board or module, and PSRAM setting
+      placeholder: ESP32-S3-WROOM-1-N16R8, octal PSRAM at 80 MHz
+    validations:
+      required: true
