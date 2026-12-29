@@ -2,6 +2,21 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0]
+
+The first full release: RNNoise v0.2 speech denoising for the ESP32-S3, with a smaller model trained for it.
+
+- Cleans 48 kHz, 16-bit audio in 20 ms frames, with about 40 ms of latency.
+- Takes 31% to 38% of one core at 240 MHz with octal PSRAM, now timed on a real board.
+- Uses about 23 KB of internal RAM and 251 KB of PSRAM, or 51 KB of internal RAM without PSRAM.
+- Works with ESP-IDF 5.5 and the Arduino ESP32 core 3.3.
+
+It has been timed on one board, with generated audio. It has not been tried with a live microphone or in long runs yet, so [benchmark results and reports](https://github.com/edmogeor/rnnoise-esp32/issues/new/choose) are very welcome.
+
+### Added since v0.2.0-beta.3
+
+- Timings from a real board, and how to set 64-byte cache lines in ESP-IDF and Arduino, which makes it about 18% faster.
+
 ## [0.2.0-beta.3]
 
 The sound and the functions are the same as in v0.2.0-beta.2. It has still only been run in Espressif's emulator, so its speed on a real board is not known yet. [Benchmark results](https://github.com/edmogeor/rnnoise-esp32/issues/new/choose) are very welcome.
