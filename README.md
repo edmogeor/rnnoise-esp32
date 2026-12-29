@@ -17,7 +17,7 @@
 An unofficial port of [RNNoise](https://github.com/xiph/rnnoise), a small neural network that cleans up speech, rewritten around the ESP32-S3's SIMD instructions. It runs entirely on the chip, and works with ESP-IDF and Arduino.
 
 > [!NOTE]
-> This is a beta. It takes about 31% of one core on the one board it has been timed on. If you try it on yours, please [share your benchmark result](https://github.com/edmogeor/rnnoise-esp32/issues/new/choose).
+> This is a beta. It takes 31% to 38% of one core, depending on [the cache setting](#set-64-byte-cache-lines), on the one board it has been timed on. If you try it on yours, please [share your benchmark result](https://github.com/edmogeor/rnnoise-esp32/issues/new/choose).
 
 ## Features
 
