@@ -54,9 +54,9 @@ typedef struct { float r, i; } __attribute__((aligned(8))) cpx;
  * the same time. */
 typedef union {
     struct {                        /* audio */
-        cpx X[FRAME + 1] __attribute__((aligned(16)));
+        cpx X[FRAME] __attribute__((aligned(16)));
         union {
-            cpx P[FRAME + 1];
+            cpx P[FRAME];
             struct {                /* until the pitch is known */
                 int16_t pb[PBUF + PAD] __attribute__((aligned(16)));
                 int16_t pb2[PBUF / 2 + PAD] __attribute__((aligned(16)));
@@ -288,7 +288,8 @@ INLINE void window_run(cpx *z, const float *x, const float *w, int n, const int 
     }
 }
 
-/* Windowed real FFT of WIN samples from the ring, starting at ring index s. */
+/* Windowed real FFT of WIN samples from the ring, starting at ring index s.
+ * Bins from TOP_BIN up are not valid. */
 static void forward(DenoiseState *st, cpx *Z, int s)
 {
     FENCE();
@@ -307,11 +308,17 @@ static void forward(DenoiseState *st, cpx *Z, int s)
 
     cpx z0 = Z[0];
     Z[0] = (cpx){2 * (z0.r + z0.i), 0};
-    Z[FRAME] = (cpx){2 * (z0.r - z0.i), 0};
     cpx *lo = Z + 1, *hi = Z + FRAME - 1;
     const cpx *tw = tw_real + 1;
     FENCE();
-    for (int k = 0; k < FRAME / 2; k++) {
+    for (int k = 0; k < FRAME - TOP_BIN; k++) { /* the same without the muted bin */
+        cpx a, b, w;
+        LD(a, lo, 0); LD(b, hi, -1); LD(w, tw, 1);
+        cpx e = {a.r + b.r, a.i - b.i};
+        a = add(e, mul((cpx){a.i + b.i, b.r - a.r}, w));
+        ST(a, lo, 1);
+    }
+    for (int k = FRAME - TOP_BIN; k < FRAME / 2; k++) {
         cpx a, b, w;
         LD(a, lo, 0); LD(b, hi, 0); LD(w, tw, 1);
         cpx e = {a.r + b.r, a.i - b.i};
@@ -323,8 +330,6 @@ static void forward(DenoiseState *st, cpx *Z, int s)
     FENCE();
 }
 
-/* Inverse real FFT, window and overlap-add. Destroys X. Swapping re/im on
- * both sides turns the forward FFT into an inverse one. */
 /* Rounds, and limits what goes past the int16 range. */
 INLINE int16_t to_pcm(float x)
 {
@@ -332,14 +337,24 @@ INLINE int16_t to_pcm(float x)
     return v > 32767 ? 32767 : v < -32768 ? -32768 : v;
 }
 
+/* Inverse real FFT, window and overlap-add. Destroys X, and takes it as zero
+ * from TOP_BIN up. Swapping re/im on both sides turns the forward FFT into an
+ * inverse one. */
 static void synthesis(DenoiseState *st, int16_t *out, cpx *X)
 {
-    float x0 = X[0].r, xn = X[FRAME].r;
-    X[0] = (cpx){x0 - xn, x0 + xn};
+    X[0].i = X[0].r;
     cpx *lo = X + 1, *hi = X + FRAME - 1;
     const cpx *tw = tw_real + 1;
     FENCE();
-    for (int k = 0; k < FRAME / 2; k++) {
+    for (int k = 0; k < FRAME - TOP_BIN; k++) { /* the same with b = 0 */
+        cpx a, b, w;
+        LD(a, lo, 0); LD(w, tw, 1);
+        cpx t = {a.r * w.i - a.i * w.r, a.r * w.r + a.i * w.i};
+        b = (cpx){t.i - a.i, a.r - t.r};
+        a = (cpx){a.i + t.i, a.r + t.r};
+        ST(b, hi, -1); ST(a, lo, 1);
+    }
+    for (int k = FRAME - TOP_BIN; k < FRAME / 2; k++) {
         cpx a, b, w;
         LD(a, lo, 0); LD(b, hi, 0); LD(w, tw, 1);
         cpx s = {a.r + b.r, a.i - b.i}, d = {a.r - b.r, a.i + b.i};
@@ -1006,7 +1021,6 @@ float rnnoise_process_frame(DenoiseState *st, int16_t *out, const int16_t *in)
                     X[k].i = s[f]->X[k][1] * s[f]->x_scale[i];
                 }
         }
-        memset(X + TOP_BIN, 0, (FRAME + 1 - TOP_BIN) * sizeof(cpx));
         synthesis(st, out + f * FRAME, X);
     }
     return vad;

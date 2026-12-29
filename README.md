@@ -78,7 +78,7 @@ Turn on PSRAM in your project if the board has it. Give the task that calls this
 | PSRAM for each stream | 29 KB | None |
 | Flash | 233 KB | 233 KB |
 
-Every 10 ms of audio takes about 331,000 instructions and reads about 111 KB of weights. In simulation, an early version needed 35% to 50% of one core at 240 MHz with octal PSRAM. A real board could need more, and reading the weights from flash will be slower. Setting `CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y` should help with reading them.
+Every 10 ms of audio takes about 333,000 instructions and reads about 111 KB of weights. In simulation, an early version needed 35% to 50% of one core at 240 MHz with octal PSRAM. A real board could need more, and reading the weights from flash will be slower. Setting `CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y` should help with reading them.
 
 Speech quality on 48 noisy recordings, next to the noise reducers in Espressif's [ESP-SR](https://github.com/espressif/esp-sr) 3.0.0. Higher is better:
 
