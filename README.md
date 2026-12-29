@@ -134,6 +134,8 @@ The model has the RNNoise v0.2 architecture with narrower layers, and was traine
 | --- | --- |
 | `test/run.sh path/to/rnnoise` | Compares the output with the original code running this network on your computer. Add your own 48 kHz mono 16-bit raw recordings to test those instead. |
 | `test/qemu.sh` | Builds for the ESP32-S3 and runs it in the emulator. Needs Docker. |
+| `python3 training/train.py` | Trains the model again. Needs an NVIDIA GPU and 95 GB of disk space. |
+| `python3 tools/gen_weights.py training/final-96x128.pt` | Packs a trained model for `src/weights.h`. Needs PyTorch. |
 
 Get the original with `git clone https://github.com/xiph/rnnoise && git -C rnnoise checkout 70f1d25`. The `v0.2` tag is older and lacks some fixes, so it does not match.
 
