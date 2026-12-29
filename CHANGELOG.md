@@ -8,11 +8,12 @@ The sound and the functions are the same as in v0.2.0-beta.2. It has still only 
 
 ### Added
 
-- The trained model and the training script, in `training/`.
+- The trained model and the training script, in the repository's `training/` folder.
 
 ### Changed
 
 - Skips work on sound above 20 kHz, which is always muted. This saves about 0.3% of the instructions.
+- The ZIP download only has what Arduino and ESP-IDF need. The benchmark for ESP-IDF, tests and tools are in the repository.
 
 ## [0.2.0-beta.2]
 

@@ -1,0 +1,9 @@
+# Left out of the ZIP downloads, which only need what Arduino and ESP-IDF use.
+/.gitattributes export-ignore
+/.github export-ignore
+/.gitignore export-ignore
+/AGENTS.md export-ignore
+/benchmark export-ignore
+/test export-ignore
+/tools export-ignore
+/training export-ignore
