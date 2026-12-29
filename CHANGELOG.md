@@ -2,6 +2,19 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-beta.2]
+
+Simpler to use: audio goes in and out as ordinary 16-bit samples. It has still only been run in Espressif's emulator, so its speed on a real board is not known yet. [Benchmark results](https://github.com/edmogeor/rnnoise-esp32/issues/new/choose) are very welcome.
+
+### Changed
+
+- `rnnoise_process_frame` takes `int16_t` samples instead of `float`, and limits loud output for you. This saves each project a 3.8 KB buffer.
+
+### Fixed
+
+- The README example could overflow a small stack.
+- The README said that all of the original's functions are included. It has the main four.
+
 ## [0.2.0-beta.1]
 
 A new, better sounding model. It has still only been run in Espressif's emulator, so its speed on a real board is not known yet. [Benchmark results](https://github.com/edmogeor/rnnoise-esp32/issues/new/choose) are very welcome.

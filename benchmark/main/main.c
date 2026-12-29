@@ -80,7 +80,7 @@ void app_main(void)
            (unsigned)(in - heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
            (unsigned)(ext - heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
 
-    static float x[960];
+    static int16_t x[960];
     uint32_t total = 0, worst = 0;
     const int frames = 150;
     for (int f = 0; f < frames; f++) {

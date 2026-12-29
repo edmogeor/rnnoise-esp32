@@ -325,7 +325,14 @@ static void forward(DenoiseState *st, cpx *Z, int s)
 
 /* Inverse real FFT, window and overlap-add. Destroys X. Swapping re/im on
  * both sides turns the forward FFT into an inverse one. */
-static void synthesis(DenoiseState *st, float *out, cpx *X)
+/* Rounds, and limits what goes past the int16 range. */
+INLINE int16_t to_pcm(float x)
+{
+    int v = (int)(x + 32768.5f) - 32768;
+    return v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+}
+
+static void synthesis(DenoiseState *st, int16_t *out, cpx *X)
 {
     float x0 = X[0].r, xn = X[FRAME].r;
     X[0] = (cpx){x0 - xn, x0 + xn};
@@ -345,8 +352,8 @@ static void synthesis(DenoiseState *st, float *out, cpx *X)
     fft480(X, st->w->tmp);
     const cpx *x = X;
     for (int i = 0; i < FRAME; i += 2, x++) {
-        out[i] = x->i * window[i] + st->synth[i];
-        out[i + 1] = x->r * window[i + 1] + st->synth[i + 1];
+        out[i] = to_pcm(x->i * window[i] + st->synth[i]);
+        out[i + 1] = to_pcm(x->r * window[i + 1] + st->synth[i + 1]);
     }
     for (int i = 0; i < FRAME; i += 2, x++) {
         st->synth[i] = x->i * window[FRAME - 1 - i];
@@ -931,7 +938,7 @@ void rnnoise_destroy(DenoiseState *st)
 }
 
 /* Takes in 480 samples. Returns 0 on digital silence, without features. */
-static int analyse(DenoiseState *st, const float *in, spectrum *s, float *feat)
+static int analyse(DenoiseState *st, const int16_t *in, spectrum *s, float *feat)
 {
     int pos = st->frame * FRAME;
     float *h = st->hist + pos, *d = st->dec + pos / 2;
@@ -975,7 +982,7 @@ static int analyse(DenoiseState *st, const float *in, spectrum *s, float *feat)
     return features(feat, s->Ex, s->Exp, pitch);
 }
 
-float rnnoise_process_frame(DenoiseState *st, float *out, const float *in)
+float rnnoise_process_frame(DenoiseState *st, int16_t *out, const int16_t *in)
 {
     spectrum *s[3];
     int heard[2], n = 0;

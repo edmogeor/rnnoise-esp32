@@ -24,7 +24,7 @@ An unofficial port of [RNNoise](https://github.com/xiph/rnnoise), a small neural
 - Full 48 kHz audio in 20 ms frames. Latency is about 40 ms: 20 ms to fill a frame, and 20 ms in the denoiser.
 - A compact RNNoise v0.2 model, made with knowledge distillation and quantization-aware training, with mostly INT4 weights.
 - About 22 KB of internal RAM with PSRAM, or 51 KB without.
-- The same functions as the original, and a voice probability for each frame.
+- The original's main functions, and a voice probability for each frame.
 
 ## Get started
 
@@ -43,13 +43,28 @@ You need the ESP32 core by Espressif, version 3.3 or newer. Download this reposi
 ### Use it
 
 ```c
+#include <stdlib.h>
 #include "rnnoise.h"
 
-DenoiseState *st = rnnoise_create(NULL);
-float frame[960];                       // 20 ms of 48 kHz mono, scaled to +-32768
-float voice = rnnoise_process_frame(st, frame, frame);
-rnnoise_destroy(st);
+// Your own functions, such as for I2S. Each handles 960 samples, 20 ms of 48 kHz mono.
+void read_audio(int16_t *samples);
+void write_audio(const int16_t *samples);
+
+void denoise_task(void *arg)
+{
+    static int16_t audio[960];
+    DenoiseState *st = rnnoise_create(NULL);
+    if (!st) abort();  // not enough memory
+
+    while (1) {
+        read_audio(audio);
+        rnnoise_process_frame(st, audio, audio);  // returns the chance of speech, 0 to 1
+        write_audio(audio);
+    }
+}
 ```
+
+The output is one frame behind the input. For a recording, drop the first frame of output, and pass in one frame of silence at the end to get the last of the audio. When you are finished, call `rnnoise_destroy(st)`.
 
 Turn on PSRAM in your project if the board has it. Give the task that calls this at least 4 KB of stack. Create the state only while you need it, as destroying it frees all but 11 KB.
 
@@ -109,9 +124,9 @@ The model has the RNNoise v0.2 architecture with narrower layers, and was traine
 
 ## Limitations
 
-- Audio must be 48 kHz mono, in frames of 960 samples, which is twice the original's.
-- Other models cannot be loaded.
-- The output is very close to the original code running the same network, but not identical. It matched to between 35 and 61 dB on the recordings tested.
+- Audio must be 48 kHz mono and 16-bit, in frames of 960 samples. The original takes `float`, in frames of 480.
+- Only `rnnoise_create`, `rnnoise_destroy`, `rnnoise_process_frame` and `rnnoise_get_frame_size` are included, so other models cannot be loaded.
+- The output is very close to the original code running the same network, but not identical. It matched to between 35 and 60 dB on the test signals.
 
 ## Development
 

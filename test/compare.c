@@ -19,21 +19,21 @@ int main(int argc, char **argv)
     FILE *fo = argc > 3 ? fopen(argv[2], "wb") : NULL;
     FILE *fr = argc > 3 ? fopen(argv[3], "wb") : NULL;
     DenoiseState *a = rnnoise_create(NULL), *b = ref_rnnoise_create(NULL);
-    short pcm[N];
-    float x[N], ya[N], yb[N];
+    int16_t pcm[N], ya[N], yr[N];
+    float x[N], yb[N];
     double sig = 0, err = 0, inp = 0, vad_max = 0, vad_sum = 0;
     int n = 0, bad = 0;
     while (fread(pcm, 2, N, in) == N) {
-        for (int i = 0; i < N; i++) { x[i] = pcm[i]; inp += x[i] * x[i]; }
+        for (int i = 0; i < N; i++) { x[i] = ya[i] = pcm[i]; inp += x[i] * x[i]; }
         float vb = ref_rnnoise_process_frame(b, yb, x);
         vb = fmaxf(vb, ref_rnnoise_process_frame(b, yb + N / 2, x + N / 2));
-        for (int i = 0; i < N; i++) ya[i] = x[i];
         float va = rnnoise_process_frame(a, ya, ya); /* in place on purpose */
         double s = 0, e = 0;
         for (int i = 0; i < N; i++) {
-            if (!isfinite(ya[i])) { printf("non-finite output, frame %d\n", n); return 1; }
-            s += yb[i] * yb[i];
-            e += (ya[i] - yb[i]) * (ya[i] - yb[i]);
+            yr[i] = lrintf(fmaxf(-32768, fminf(32767, yb[i])));
+            double d = ya[i] - yr[i];
+            s += yr[i] * (double)yr[i];
+            e += d * d;
         }
         sig += s; err += e;
         if (e > s * 1e-3 + N) bad++;
@@ -41,11 +41,8 @@ int main(int argc, char **argv)
         vad_sum += dv;
         if (dv > vad_max) vad_max = dv;
         if (fo) {
-            short o[N];
-            for (int i = 0; i < N; i++) o[i] = lrintf(fmaxf(-32768, fminf(32767, ya[i])));
-            fwrite(o, 2, N, fo);
-            for (int i = 0; i < N; i++) o[i] = lrintf(fmaxf(-32768, fminf(32767, yb[i])));
-            fwrite(o, 2, N, fr);
+            fwrite(ya, 2, N, fo);
+            fwrite(yr, 2, N, fr);
         }
         n++;
     }
