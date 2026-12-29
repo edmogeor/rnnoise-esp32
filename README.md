@@ -17,7 +17,7 @@
 An unofficial port of [RNNoise](https://github.com/xiph/rnnoise), a small neural network that cleans up speech, rewritten around the ESP32-S3's SIMD instructions. It runs entirely on the chip, and works with ESP-IDF and Arduino.
 
 > [!NOTE]
-> This has only been run in Espressif's emulator so far, so its speed on a real board is not known yet. If you try it, please [share your benchmark result](https://github.com/edmogeor/rnnoise-esp32/issues/new/choose).
+> This is a beta. It takes about 31% of one core on the one board it has been timed on. If you try it on yours, please [share your benchmark result](https://github.com/edmogeor/rnnoise-esp32/issues/new/choose).
 
 ## Features
 
@@ -78,7 +78,38 @@ Turn on PSRAM in your project if the board has it. Give the task that calls this
 | PSRAM for each stream | 29 KB | None |
 | Flash | 233 KB | 233 KB |
 
-Every 10 ms of audio takes about 333,000 instructions and reads about 111 KB of weights. In simulation, an early version needed 35% to 50% of one core at 240 MHz with octal PSRAM. A real board could need more, and reading the weights from flash will be slower. Setting `CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y` should help with reading them.
+Time for each 20 ms frame, on an ESP32-S3-WROOM-1-N16R8 (octal PSRAM) at 240 MHz, with Wi-Fi connected but idle:
+
+| Weights in | Cache line | Average | Slowest | Average share of one core |
+| --- | --- | --- | --- | --- |
+| **PSRAM** | **64 bytes** | **6.2 ms** | **7.4 ms** | **31%** |
+| PSRAM | 32 bytes (default) | 7.5 ms | 9.5 ms | 38% |
+| Flash | 64 bytes | 10.7 ms | 13.0 ms | 53% |
+| Flash | 32 bytes (default) | 12.2 ms | 14.5 ms | 61% |
+
+The weights are read from flash when there is no PSRAM. Most of the time goes on waiting for them, so longer cache lines help.
+
+### Set 64-byte cache lines
+
+With ESP-IDF, add this to `sdkconfig.defaults`:
+
+```
+CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
+```
+
+The Arduino core is already compiled with 32 bytes, but you can add this to your sketch:
+
+```cpp
+// Runs at startup, in place of the ROM function that sets the cache line size.
+extern "C" void IRAM_ATTR rom_config_data_cache_mode(uint32_t size, uint8_t ways, uint8_t) {
+  ((void (*)(uint32_t, uint8_t, uint8_t))0x40001a28)(size, ways, 64);
+}
+```
+
+> [!WARNING]
+> The Arduino version is a workaround, not something Espressif supports. It affects the whole program, and has only been tested briefly, with version 3.3.12 of the ESP32 core. Test the rest of your project with it.
+
+### Speech quality
 
 Speech quality on 48 noisy recordings, next to the noise reducers in Espressif's [ESP-SR](https://github.com/espressif/esp-sr) 3.0.0. Higher is better:
 
@@ -98,7 +129,9 @@ Bold marks the best result on an ESP32-S3. These are DNSMOS P.835 overall, wideb
 > [!NOTE]
 > This test favours this library. The recordings were not used in training, but come from the same speech and noise collections, which ESP-SR's models may never have seen. ESP-SR ran at 16 kHz, which carries sound up to 8 kHz, while this library keeps sound up to 20 kHz. Everything was scored at 16 kHz, so the scores do not show that difference. ESP-SR ran in Espressif's emulator with its default models, and WebRTC in its medium mode. This library's code ran on a computer.
 
-To time it on your board with ESP-IDF:
+### Time it on your board
+
+With ESP-IDF:
 
 ```sh
 cd benchmark
