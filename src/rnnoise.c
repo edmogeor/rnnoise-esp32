@@ -1,13 +1,14 @@
-/* RNNoise for ESP32-S3, derived from xiph/rnnoise v0.1.1.
+/* RNNoise for ESP32-S3, derived from xiph/rnnoise v0.1.1 and v0.2.
  *
- * Copyright (c) 2017 Mozilla, 2007-2017 Jean-Marc Valin,
+ * Copyright (c) 2024 Jean-Marc Valin, 2017 Mozilla, 2007-2017 Jean-Marc Valin,
  * 2005-2017 Xiph.Org Foundation, 2003-2004 Mark Borgerding,
  * 2018 Gregor Richards. BSD 3-clause, see LICENSE.
  */
 
-/* Set here so that ESP-IDF and Arduino builds come out the same. */
+/* Set here so that ESP-IDF and Arduino builds come out the same. sched-pressure
+ * keeps the FFT from running out of registers. */
 #ifdef __XTENSA__
-#pragma GCC optimize("O2", "no-math-errno", "no-trapping-math")
+#pragma GCC optimize("O2", "sched-pressure", "no-math-errno", "no-trapping-math")
 #endif
 
 #include <math.h>
@@ -16,7 +17,6 @@
 #include <string.h>
 
 #include "rnnoise.h"
-#include "tansig_table.h"
 #include "weights.h"
 
 #ifdef ESP_PLATFORM
@@ -26,11 +26,12 @@
 
 #define FRAME 480
 #define WIN (2 * FRAME)
-#define NB 22             /* bands */
+#define NB 32             /* bands */
 #define TOP_BIN 400       /* 20 kHz, bins from here up are always muted */
-#define N_DELTA 6
-#define N_FEAT 42
-#define CEPS_MEM 8
+#define N_FEAT (2 * NB + 1)
+#define N_CONV 96         /* network layer sizes */
+#define N_GRU 128
+#define N_CAT (4 * N_GRU)
 #define HIST (4 * FRAME)  /* ring of whole frames, needs >= WIN + 768 */
 #define DEC (HIST / 2)    /* same ring at 24 kHz */
 #define MAXP 384          /* max pitch period at 24 kHz */
@@ -39,8 +40,8 @@
 #define PBUF (MAXP + CORR)
 #define COARSE_LAGS 147
 #define FINE_LAGS 294
+#define AC_BLOCK 48
 #define PAD 32            /* SIMD kernels read a little past the end */
-#define NN_MAX 224        /* widest padded weight row */
 
 /* Spectra carry this extra power, it lets one window table hold the FFT
  * scaling for both directions: 2 * WIN * WIN_SCALE^2 == 1. */
@@ -49,64 +50,82 @@
 /* The paired load ignores the low address bits, so 8-byte alignment is vital. */
 typedef struct { float r, i; } __attribute__((aligned(8))) cpx;
 
-/* Per-frame working memory, always internal RAM. Members of a union are never
- * needed at the same time. */
-typedef struct {
-    cpx X[FRAME + 1] __attribute__((aligned(16)));
-    union {
-        cpx P[FRAME + 1];
-        struct {                /* until the pitch is known */
-            int16_t pb[PBUF + PAD] __attribute__((aligned(16)));
-            int16_t pb2[PBUF / 2 + PAD] __attribute__((aligned(16)));
-        };
-    } __attribute__((aligned(16)));
-    union {
-        cpx tmp[FRAME];         /* FFT, pitch_prepare */
-        struct {                /* find_pitch, after pitch_prepare */
-            float yy[MAXP + 1], xc[FINE_LAGS];
-        };
-        struct {                /* neural net */
-            int8_t hi[NN_MAX + PAD] __attribute__((aligned(16)));
-            int8_t lo[NN_MAX + PAD] __attribute__((aligned(16)));
-            int32_t acc[2 * 96];
-            float z[96], x[NN_MAX];
-        };
-    } __attribute__((aligned(16)));
+/* Working memory, always internal RAM. Members of a union are never needed at
+ * the same time. */
+typedef union {
+    struct {                        /* audio */
+        cpx X[FRAME + 1] __attribute__((aligned(16)));
+        union {
+            cpx P[FRAME + 1];
+            struct {                /* until the pitch is known */
+                int16_t pb[PBUF + PAD] __attribute__((aligned(16)));
+                int16_t pb2[PBUF / 2 + PAD] __attribute__((aligned(16)));
+            };
+        } __attribute__((aligned(16)));
+        union {
+            cpx tmp[FRAME];         /* FFT, pitch_prepare */
+            struct {                /* find_pitch, after pitch_prepare */
+                float yy[MAXP + 1], xc[FINE_LAGS];
+            };
+        } __attribute__((aligned(16)));
+    };
+    struct {                        /* neural net */
+        int8_t in[3 * N_CONV + PAD] __attribute__((aligned(16)));
+        int8_t cat[2][N_CAT + PAD] __attribute__((aligned(16)));
+                                    /* conv2 and GRU outputs, see pack() */
+        int32_t acc[2][3 * N_GRU], rec[3 * N_GRU];
+        float x[N_GRU];
+    };
 } scratch;
 
-/* Kept between frames, in PSRAM if there is any. */
+/* An analysed frame. The net looks one frame ahead, so these wait their turn, in
+ * 16 bits with a scale for each band. */
+typedef struct {
+    int16_t X[TOP_BIN][2], P[TOP_BIN][2];
+    float x_scale[NB + 1], p_scale[NB + 1];
+    float Ex[NB], Ep[NB], Exp[NB];
+} spectrum;
+
+/* Kept between calls, in PSRAM if there is any. */
 struct DenoiseState {
     scratch *w;
     float hist[HIST + 2]; /* high-passed input at 48 kHz, [HIST] mirrors [0] */
     float dec[DEC];       /* and at 24 kHz */
     float synth[FRAME];
-    float ceps[CEPS_MEM][NB];
-    float ceps_dist[CEPS_MEM][CEPS_MEM];
-    float vad_s[24], noise_s[48], denoise_s[96];
+    spectrum spec[3];     /* ring, [cur] is the oldest */
+    float feat[4][N_FEAT];                              /* conv inputs, 2 old */
+    int8_t mid[4][N_CONV] __attribute__((aligned(16))); /* and 2 new frames */
+    float gru[3][N_GRU];
+    int8_t gru8[3][N_GRU] __attribute__((aligned(16))); /* the same, packed */
+    float ac[DEC / AC_BLOCK][5]; /* autocorrelation of each block of dec */
     float lastg[NB];
     float hp[2], last_x, last_gain;
-    int last_period, frame, memid;
+    int last_period, frame, cur;
 };
 
 /* A PSRAM copy shared by all states, or the original in flash. */
 static const weights_t *weights = &flash_weights;
 static int users;
 
-static const uint16_t band[NB] = {
-    0, 4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 136, 160,
-    192, 240, 312, 400
+static const uint16_t band[NB + 2] = {
+    0, 2, 4, 6, 8, 10, 12, 15, 18, 21, 24, 28, 32, 36, 41, 47, 53, 60, 68, 77,
+    87, 98, 110, 124, 140, 157, 176, 198, 223, 251, 282, 317, 356, 400
 };
 
+#define TANH_MAX 8     /* +-1 beyond this */
+#define TANH_STEPS 16  /* per unit */
+
 /* Built once by init_tables(). */
-static float window[FRAME], dct_tab[NB][NB], band_inv[NB];
+static float window[FRAME], dct_tab[NB][NB / 2], band_inv[NB + 1];
+static float tanh_tab[2 * TANH_MAX * TANH_STEPS + 1];
 static cpx tw1[120][3], tw2[30][3], tw3[6][4], tw_real[FRAME / 2 + 1];
 static int tables_ready;
 
 /* ---------- SIMD kernels, see kernels_s3.S for the contracts ---------- */
 
 int32_t rnn_dot16(const int16_t *x, const int16_t *y, int n24);
-void rnn_matvec(int32_t *out, const int8_t *w, const int8_t *hi,
-                const int8_t *lo, int rows, int n32);
+void rnn_matvec8(int32_t *out, const int8_t *w, const int8_t *x, int rows, int n32);
+void rnn_matvec4(int32_t *out, const int8_t *w, const int8_t *x, int rows, int n32);
 
 #ifndef CONFIG_IDF_TARGET_ESP32S3
 int32_t rnn_dot16(const int16_t *x, const int16_t *y, int n24)
@@ -116,12 +135,23 @@ int32_t rnn_dot16(const int16_t *x, const int16_t *y, int n24)
     return s >> 6;
 }
 
-void rnn_matvec(int32_t *out, const int8_t *w, const int8_t *hi,
-                const int8_t *lo, int rows, int n32)
+void rnn_matvec8(int32_t *out, const int8_t *w, const int8_t *x, int rows, int n32)
 {
     for (; rows--; w += 32 * n32) {
         int32_t s = 0;
-        for (int i = 0; i < 32 * n32; i++) s += w[i] * (256 * hi[i] + lo[i]);
+        for (int i = 0; i < 32 * n32; i++) s += w[i] * x[i];
+        *out++ = s;
+    }
+}
+
+void rnn_matvec4(int32_t *out, const int8_t *w, const int8_t *x, int rows, int n32)
+{
+    for (; rows--; w += 16 * n32) {
+        int32_t s = 0;
+        for (int i = 0; i < 16 * n32; i++) {
+            int j = i + (i & ~15);  /* skips the second half of each 32 */
+            s += w[i] * x[j] + (int8_t)(16 * w[i]) * x[j + 16];
+        }
         *out++ = s;
     }
 }
@@ -326,7 +356,8 @@ static void synthesis(DenoiseState *st, float *out, cpx *X)
 
 /* ---------- band helpers ---------- */
 
-/* Triangular bands: s = plain sum over band i, f = sum weighted by bin index */
+/* Triangular bands, plus half of one at each end that band_finish() merges into
+ * its neighbour. s = plain sum over band i, f = sum weighted by bin index */
 INLINE void band_add(float *e, int i, float s, float f)
 {
     f *= band_inv[i];
@@ -334,55 +365,86 @@ INLINE void band_add(float *e, int i, float s, float f)
     e[i + 1] = f;
 }
 
-INLINE void band_finish(float *e)
+INLINE void band_finish(float *out, float *e)
 {
-    e[0] *= 2;
-    e[NB - 1] *= 2;
-    for (int i = 0; i < NB; i++) e[i] *= 1.f / SPEC_POWER;
+    e[1] = (e[0] + e[1]) * (2.f / 3);
+    e[NB] = (e[NB] + e[NB + 1]) * (2.f / 3);
+    for (int i = 0; i < NB; i++) out[i] = e[i + 1] * (1.f / SPEC_POWER);
 }
 
-static void energy(float *E, const cpx *X)
+/* Stores a band with the given power sum in 16 bits. Returns its scale, a power of
+ * two so that nothing needs a root or a division. */
+INLINE float store(int16_t (*to)[2], const cpx *x, int n, float power)
 {
-    E[0] = 0;
-    for (int i = 0; i < NB - 1; i++) {
+    union { float f; int32_t i; } p = {power}, up, down;
+    int e = (((p.i >> 23) - 125) >> 1) - 15;   /* |x| < 2^(e + 15) */
+    up.i = (127 - e) << 23;
+    down.i = (127 + e) << 23;
+    for (int k = 0; k < n; k++, to++) {
+        cpx v;
+        LD(v, x, 1);
+        (*to)[0] = (int)(v.r * up.f);
+        (*to)[1] = (int)(v.i * up.f);
+    }
+    return down.f;
+}
+
+static void energy(spectrum *d, const cpx *X)
+{
+    float e[NB + 2] = {0};
+    for (int i = 0; i <= NB; i++) {
         float s = 0, f = 0, j = 0;
         for (int k = band[i]; k < band[i + 1]; k++, j += 1) {
-            float t = X[k].r * X[k].r + X[k].i * X[k].i;
+            cpx x;
+            LD(x, X, 1);
+            float t = x.r * x.r + x.i * x.i;
             s += t;
             f += t * j;
         }
-        band_add(E, i, s, f);
+        band_add(e, i, s, f);
+        int n = band[i + 1] - band[i];
+        d->x_scale[i] = store(d->X + band[i], X - n, n, s);
     }
-    band_finish(E);
+    band_finish(d->Ex, e);
 }
 
 /* Energy of P and its correlation with X. */
-static void energy_corr(float *Ep, float *Exp, const cpx *X, const cpx *P)
+static void energy_corr(spectrum *d, const cpx *X, const cpx *P)
 {
-    Ep[0] = Exp[0] = 0;
-    for (int i = 0; i < NB - 1; i++) {
+    float e[NB + 2] = {0}, ec[NB + 2] = {0};
+    for (int i = 0; i <= NB; i++) {
         float s = 0, f = 0, sc = 0, fc = 0, j = 0;
         for (int k = band[i]; k < band[i + 1]; k++, j += 1) {
-            cpx p = P[k];
+            cpx x, p;
+            LD(x, X, 1); LD(p, P, 1);
             float t = p.r * p.r + p.i * p.i;
-            float c = X[k].r * p.r + X[k].i * p.i;
+            float c = x.r * p.r + x.i * p.i;
             s += t;
             f += t * j;
             sc += c;
             fc += c * j;
         }
-        band_add(Ep, i, s, f);
-        band_add(Exp, i, sc, fc);
+        band_add(e, i, s, f);
+        band_add(ec, i, sc, fc);
+        int n = band[i + 1] - band[i];
+        d->p_scale[i] = store(d->P + band[i], P - n, n, s);
     }
-    band_finish(Ep);
-    band_finish(Exp);
+    band_finish(d->Ep, e);
+    band_finish(d->Exp, ec);
 }
 
-static void dct(float *out, const float *in, int n)
+/* Rows of a DCT are even or odd, which halves the work and the table. */
+static void dct(float *out, const float *in)
 {
-    for (int i = 0; i < n; i++) {
+    float half[2][NB / 2];
+    for (int j = 0; j < NB / 2; j++) {
+        half[0][j] = in[j] + in[NB - 1 - j];
+        half[1][j] = in[j] - in[NB - 1 - j];
+    }
+    for (int i = 0; i < NB; i++) {
         float s = 0;
-        for (int j = 0; j < NB; j++) s += in[j] * dct_tab[i][j];
+        #pragma GCC unroll 16
+        for (int j = 0; j < NB / 2; j++) s += half[i & 1][j] * dct_tab[i][j];
         out[i] = s;
     }
 }
@@ -400,6 +462,21 @@ static float fast_log10(float x)
 
 /* ---------- pitch ---------- */
 
+/* Lags 0 to 4 over a block of x, p1 to p4 are the samples before it. */
+static void autocorr(float *ac, const float *x, float p1, float p2, float p3, float p4)
+{
+    float a0 = 0, a1 = 0, a2 = 0, a3 = 0, a4 = 0;
+    for (const float *e = x + AC_BLOCK; x < e; x += 4) {
+        float n0 = x[0], n1 = x[1], n2 = x[2], n3 = x[3];
+        a0 += n0 * n0; a1 += n0 * p1; a2 += n0 * p2; a3 += n0 * p3; a4 += n0 * p4;
+        a0 += n1 * n1; a1 += n1 * n0; a2 += n1 * p1; a3 += n1 * p2; a4 += n1 * p3;
+        a0 += n2 * n2; a1 += n2 * n1; a2 += n2 * n0; a3 += n2 * p1; a4 += n2 * p2;
+        a0 += n3 * n3; a1 += n3 * n2; a2 += n3 * n1; a3 += n3 * n0; a4 += n3 * p1;
+        p4 = n0; p3 = n1; p2 = n2; p1 = n3;
+    }
+    ac[0] = a0; ac[1] = a1; ac[2] = a2; ac[3] = a3; ac[4] = a4;
+}
+
 /* LPC-whiten the last PBUF decimated samples into st->w->pb as int16.
  * Returns the factor that takes rnn_dot16() results back to signal units. */
 static float pitch_prepare(DenoiseState *st, int end)
@@ -410,23 +487,11 @@ static float pitch_prepare(DenoiseState *st, int end)
     /* Upstream's downsampler sees zero before its window. The LPC fit is
      * sensitive enough to notice, so match it. This entry is not used again. */
     st->dec[start] -= .25f * st->hist[(2 * start + HIST - 1) % HIST];
-    /* Segment lengths are always multiples of 48, so unrolling by 4 is safe. */
-    {
-        float a0 = 0, a1 = 0, a2 = 0, a3 = 0, a4 = 0;
-        float p1 = 0, p2 = 0, p3 = 0, p4 = 0;
-        const float *x = st->dec + start;
-        for (int part = 0, n = seg; part < 2; part++, n = PBUF - seg, x = st->dec)
-            for (const float *e = x + n; x < e; x += 4) {
-                float n0 = x[0], n1 = x[1], n2 = x[2], n3 = x[3];
-                a0 += n0 * n0; a1 += n0 * p1; a2 += n0 * p2; a3 += n0 * p3; a4 += n0 * p4;
-                a0 += n1 * n1; a1 += n1 * n0; a2 += n1 * p1; a3 += n1 * p2; a4 += n1 * p3;
-                a0 += n2 * n2; a1 += n2 * n1; a2 += n2 * n0; a3 += n2 * p1; a4 += n2 * p2;
-                a0 += n3 * n3; a1 += n3 * n2; a2 += n3 * n1; a3 += n3 * n0; a4 += n3 * p1;
-                p4 = n0; p3 = n1; p2 = n2; p1 = n3;
-            }
-        ac[0] = a0 * 1.0001f;
-        ac[1] = a1; ac[2] = a2; ac[3] = a3; ac[4] = a4;
-    }
+    int first = start / AC_BLOCK;
+    autocorr(ac, st->dec + start, 0, 0, 0, 0);
+    for (int i = 1; i < PBUF / AC_BLOCK; i++)
+        for (int k = 0; k < 5; k++) ac[k] += st->ac[(first + i) % (DEC / AC_BLOCK)][k];
+    ac[0] *= 1.0001f;
     for (int i = 1; i <= 4; i++) ac[i] -= ac[i] * (.008f * i) * (.008f * i);
 
     if (ac[0] != 0) {
@@ -611,107 +676,106 @@ static int find_pitch(DenoiseState *st, int dec_end)
 
 /* ---------- neural net ---------- */
 
-INLINE float tansig(float x)
+/* tanh(v / TANH_STEPS), and safe for any v */
+INLINE float tanh_lookup(float v)
 {
-    float a = fabsf(x);
-    if (!(a < 8)) return x < 0 ? -1 : 1;
-    int i = (int)(.5f + 25 * a);
-    a -= .04f * i;
-    float y = tansig_table[i];
-    y += a * (1 - y * y) * (1 - y * a);
-    return x < 0 ? -y : y;
+    v = minf(maxf(v + TANH_MAX * TANH_STEPS, 0), 2 * TANH_MAX * TANH_STEPS - .01f);
+    int i = (int)v;
+    return tanh_tab[i] + (v - i) * (tanh_tab[i + 1] - tanh_tab[i]);
 }
+INLINE float tansig(float x) { return tanh_lookup(x * TANH_STEPS); }
+INLINE float sigmoid(float x) { return .5f + .5f * tanh_lookup(x * (.5f * TANH_STEPS)); }
 
-INLINE float sigmoid(float x) { return .5f + .5f * tansig(.5f * x); }
-
-/* x*scale as int16, split so that x = 256*hi + lo with both signed */
-static void split16(DenoiseState *st, const float *x, int from, int to, float scale)
+/* First layer. Its inputs can be any size, so they get 16 bits, in two halves. */
+static void conv1(scratch *w, float *out, const float *x)
 {
-    for (int i = from; i < to; i++) {
-        int v = (int)(x[i] * scale + 32768.5f) - 32768;
-        st->w->hi[i] = (v + 128) >> 8;
-        st->w->lo[i] = v;
-    }
-}
-
-/* Returns the factor from matvec output back to weight units */
-static float quantize(DenoiseState *st, const float *x, int n, int n32, float *scale)
-{
+    enum { N = 3 * N_FEAT, N32 = (N + 31) / 32 };
+    const weights_t *W = weights;
+    int8_t *hi = w->cat[0], *lo = w->cat[1]; /* not in use yet */
     float peak = 1e-9f;
-    for (int i = 0; i < n; i++) {
-        float a = fabsf(x[i]);
-        if (a > peak) peak = a;
+    for (int i = 0; i < N; i++) peak = maxf(peak, fabsf(x[i]));
+    float k = 32600.f / peak, inv = peak * (1.f / 32600.f);
+    for (int i = 0; i < N; i++) {
+        int v = (int)(x[i] * k + 32768.5f) - 32768; /* 256 * hi + lo, both signed */
+        hi[i] = (v + 128) >> 8;
+        lo[i] = v;
     }
-    *scale = 32600.f / peak;
-    split16(st, x, 0, n, *scale);
-    memset(st->w->hi + n, 0, 32 * n32 - n);
-    memset(st->w->lo + n, 0, 32 * n32 - n);
-    return peak * (1.f / 32600.f);
+    memset(hi + N, 0, 32 * N32 - N);
+    memset(lo + N, 0, 32 * N32 - N);
+    rnn_matvec8(w->acc[0], W->conv1.w, hi, N_CONV, N32);
+    rnn_matvec8(w->acc[1], W->conv1.w, lo, N_CONV, N32);
+    for (int i = 0; i < N_CONV; i++)
+        out[i] = tansig((256 * w->acc[0][i] + w->acc[1][i]) * inv * W->conv1.scale[i] +
+                        W->conv1.bias[i]);
 }
 
-INLINE void dense(DenoiseState *st, float *out, const float *x, int n_in, int n_out,
-                  const int8_t *w, const int8_t *b, float (*act)(float))
+/* Layer outputs, all within +-1, to 8 bits for the next ones. Two 4-bit weights
+ * share a byte, 16*a + b, which the kernel uses whole in place of 16*a. So take
+ * that extra b*x[i] off beforehand. gen_weights.py allows for it in 8-bit ones. */
+#define SCALE 119.f   /* leaves room for that */
+static void pack(int8_t *out, const float *x, int n)
 {
-    int32_t *acc = st->w->acc;
-    float scale;
-    int n32 = (n_in + 31) / 32;
-    float inv = quantize(st, x, n_in, n32, &scale);
-    rnn_matvec(acc, w, st->w->hi, st->w->lo, n_out, n32);
-    for (int i = 0; i < n_out; i++) out[i] = act((acc[i] * inv + b[i]) * (1.f / 256));
+    for (int i = 0; i < n; i += 32)
+        for (int j = i; j < i + 16; j++) {
+            int a = (int)(x[j] * SCALE + 128.5f) - 128;
+            out[j] = a;
+            out[j + 16] = (int)(x[j + 16] * SCALE - a * (1.f / 16) + 128.5f) - 128;
+        }
 }
 
-/* x holds n_in inputs and has room for n state values after them */
-static void gru(DenoiseState *st, float *s, float *x, int n_in, int n,
-                const int8_t *w, const int8_t *b)
-{
-    int32_t *acc = st->w->acc;
-    float scale;
-    int n32 = (n_in + n + 31) / 32;
-    memcpy(x + n_in, s, n * sizeof(float));
-    float inv = quantize(st, x, n_in + n, n32, &scale);
-    rnn_matvec(acc, w, st->w->hi, st->w->lo, 2 * n, n32);
-    float *z = st->w->z;
-    for (int i = 0; i < n; i++) {
-        z[i] = sigmoid((acc[i] * inv + b[i]) * (1.f / 256));
-        x[n_in + i] *= sigmoid((acc[n + i] * inv + b[n + i]) * (1.f / 256));
-    }
-    /* Reset gates only shrink the state, so the same scale still fits. */
-    split16(st, x, n_in, n_in + n, scale);
-    rnn_matvec(acc, w + 2 * n * 32 * n32, st->w->hi, st->w->lo, n, n32);
-    for (int i = 0; i < n; i++) {
-        float h = (acc[i] * inv + b[2 * n + i]) * (1.f / 256);
-        if (h < 0) h = 0;
-        s[i] = h + z[i] * (s[i] - h);
-    }
-}
-
-static float run_net(DenoiseState *st, float *gains, const float *feat)
+/* Runs 1 or 2 frames from st->feat[2]. Each matrix is used for both before
+ * moving on, so that it is only read from PSRAM once. g[f][NB] is the voice
+ * probability. */
+static void run_net(DenoiseState *st, float (*g)[NB + 1], int frames)
 {
     const weights_t *W = weights;
-    float *x = st->w->x, d[24], vad;
-    dense(st, d, feat, N_FEAT, 24, W->input_dense_w, W->input_dense_b, tansig);
+    scratch *w = st->w;
+    const float inv4 = 1.f / (16 * SCALE);
+    for (int f = 0; f < frames; f++) {
+        conv1(w, w->x, st->feat[f]);
+        pack(st->mid[2 + f], w->x, N_CONV);
+    }
+    for (int f = 0; f < frames; f++) {
+        memcpy(w->in, st->mid[f], 3 * N_CONV);
+        rnn_matvec4(w->rec, W->conv2.w, w->in, N_GRU, 3 * N_CONV / 32);
+        for (int i = 0; i < N_GRU; i++)
+            w->x[i] = tansig(w->rec[i] * inv4 * W->conv2.scale[i] + W->conv2.bias[i]);
+        pack(w->cat[f], w->x, N_GRU);
+    }
+    memmove(st->feat, st->feat[frames], sizeof(st->feat) / 2);
+    memmove(st->mid, st->mid[frames], sizeof(st->mid) / 2);
 
-    memcpy(x, d, sizeof(d));
-    gru(st, st->vad_s, x, 24, 24, W->vad_gru_w, W->vad_gru_b);
-    dense(st, &vad, st->vad_s, 24, 1, W->vad_output_w, W->vad_output_b, sigmoid);
-
-    memcpy(x, d, sizeof(d));
-    memcpy(x + 24, st->vad_s, sizeof(st->vad_s));
-    memcpy(x + 48, feat, N_FEAT * sizeof(float));
-    gru(st, st->noise_s, x, 90, 48, W->noise_gru_w, W->noise_gru_b);
-
-    memcpy(x, st->vad_s, sizeof(st->vad_s));
-    memcpy(x + 24, st->noise_s, sizeof(st->noise_s));
-    memcpy(x + 72, feat, N_FEAT * sizeof(float));
-    gru(st, st->denoise_s, x, 114, 96, W->denoise_gru_w, W->denoise_gru_b);
-    dense(st, gains, st->denoise_s, 96, NB, W->denoise_output_w, W->denoise_output_b, sigmoid);
-    return vad;
+    for (int l = 0; l < 3; l++) {
+        float *s = st->gru[l];
+        const int8_t *last = memcpy(w->in, st->gru8[l], N_GRU);
+        for (int f = 0; f < frames; f++)
+            rnn_matvec4(w->acc[f], W->gru[l].w_in, w->cat[f] + l * N_GRU, 3 * N_GRU, N_GRU / 32);
+        for (int f = 0; f < frames; f++) {
+            const int32_t *in = w->acc[f], *rec = w->rec;
+            const float *k = W->gru[l].k;
+            rnn_matvec4(w->rec, W->gru[l].w_rec, last, 3 * N_GRU, N_GRU / 32);
+            for (int i = 0; i < N_GRU; i++, in += 3, rec += 3, k += 10) {
+                float z = sigmoid((in[0] * k[0] + rec[0] * k[1]) * inv4 + k[2]);
+                float r = sigmoid((in[1] * k[3] + rec[1] * k[4]) * inv4 + k[5]);
+                float h = tansig(in[2] * k[6] * inv4 + k[7] + r * (rec[2] * k[8] * inv4 + k[9]));
+                s[i] = h + z * (s[i] - h);
+            }
+            last = w->cat[f] + (l + 1) * N_GRU;
+            pack((int8_t *)last, s, N_GRU);
+        }
+        memcpy(st->gru8[l], last, N_GRU);
+    }
+    for (int f = 0; f < frames; f++) {
+        rnn_matvec8(w->rec, W->out.w, w->cat[f], NB + 1, N_CAT / 32);
+        for (int i = 0; i <= NB; i++)
+            g[f][i] = sigmoid(w->rec[i] * (1.f / SCALE) * W->out.scale[i] + W->out.bias[i]);
+    }
 }
 
 /* ---------- features and gains ---------- */
 
-/* Returns 0 on digital silence, leaving the feature state untouched. */
-static int features(DenoiseState *st, float *f, const float *Ex, const float *Exp, int pitch)
+/* Returns 0 on digital silence, which the net should not see. */
+static int features(float *f, const float *Ex, const float *Exp, int pitch)
 {
     float Ly[NB], E = 0, log_max = -2, follow = -2;
     for (int i = 0; i < NB; i++) {
@@ -722,92 +786,75 @@ static int features(DenoiseState *st, float *f, const float *Ex, const float *Ex
         E += Ex[i];
     }
     if (E < .04f) return 0;
-
-    int m = st->memid;
-    float *c0 = st->ceps[m];
-    const float *c1 = st->ceps[(m - 1) & (CEPS_MEM - 1)];
-    const float *c2 = st->ceps[(m - 2) & (CEPS_MEM - 1)];
-    st->memid = (m + 1) & (CEPS_MEM - 1);
-    dct(c0, Ly, NB);
-    c0[0] -= 12;
-    c0[1] -= 4;
-    memcpy(f, c0, NB * sizeof(float));
-    for (int i = 0; i < N_DELTA; i++) {
-        f[i] = c0[i] + c1[i] + c2[i];
-        f[NB + i] = c0[i] - c2[i];
-        f[NB + N_DELTA + i] = c0[i] - 2 * c1[i] + c2[i];
-    }
-    f += NB + 2 * N_DELTA;
-    dct(f, Exp, N_DELTA);
-    f[0] -= 1.3f;
-    f[1] -= .9f;
-    f[N_DELTA] = .01f * (pitch - 300);
-
-    /* Spectral variability: only distances to the newest frame changed. */
-    float var = 0;
-    for (int i = 0; i < CEPS_MEM; i++) {
-        if (i == m) continue;
-        float d = 0;
-        for (int k = 0; k < NB; k++) {
-            float t = st->ceps[i][k] - c0[k];
-            d += t * t;
-        }
-        st->ceps_dist[i][m] = st->ceps_dist[m][i] = d;
-    }
-    for (int i = 0; i < CEPS_MEM; i++) {
-        float mind = 1e15f;
-        for (int j = 0; j < CEPS_MEM; j++)
-            if (j != i && st->ceps_dist[i][j] < mind) mind = st->ceps_dist[i][j];
-        var += mind;
-    }
-    f[N_DELTA + 1] = var * (1.f / CEPS_MEM) - 2.1f;
+    dct(f, Ly);
+    f[0] -= 12;
+    f[1] -= 4;
+    dct(f + NB, Exp);
+    f[2 * NB] = .01f * (pitch - 300);
     return 1;
 }
 
-/* Pitch comb filter, energy normalisation and band gains. */
-static void apply_gains(DenoiseState *st, cpx *X, const cpx *P, const float *Ex,
-                        const float *Ep, const float *Exp, float *g)
+/* Pitch comb filter, energy normalisation and band gains, from d to X. next_Ex is
+ * the energy of the frame after it. */
+static void apply_gains(DenoiseState *st, cpx *X, const spectrum *d,
+                        const float *next_Ex, float *g)
 {
-    float r[NB], newE[NB];
+    /* Gains go from one band centre to the next, flat before the first and
+     * after the last. [i] and [i + 1] are the ends of band i. */
+    float r[NB + 2], gain[NB + 2], e[NB + 2] = {0}, newE[NB];
+    const int16_t (*in)[2] = d->X, (*P)[2] = d->P;
+    cpx *out = X;
     for (int i = 0; i < NB; i++) {
-        float q = 1;
-        if (!(Exp[i] > g[i])) {
-            float e2 = Exp[i] * Exp[i], g2 = g[i] * g[i];
+        float q = 1, c = d->Exp[i];
+        if (!(c > g[i])) {
+            float e2 = c * c, g2 = g[i] * g[i];
             q = minf(1, maxf(0, e2 * (1 - g2) / (.001f + g2 * (1 - e2))));
         }
-        r[i] = sqrtf(q * Ex[i] / (1e-8f + Ep[i]));
+        r[i + 1] = sqrtf(q * d->Ex[i] / (1e-8f + d->Ep[i]));
     }
-    newE[0] = 0;
-    for (int i = 0; i < NB - 1; i++) {
-        float s = 0, f = 0, j = 0, a = r[i], da = (r[i + 1] - a) * band_inv[i];
-        for (int k = band[i]; k < band[i + 1]; k++, j += 1) {
-            float xr = X[k].r + a * P[k].r, xi = X[k].i + a * P[k].i;
-            X[k].r = xr;
-            X[k].i = xi;
+    r[0] = r[1];
+    r[NB + 1] = r[NB];
+    for (int i = 0; i <= NB; i++) {
+        float s = 0, f = 0, j = 0, xs = d->x_scale[i], ps = d->p_scale[i];
+        float a = r[i] * ps, da = (r[i + 1] - r[i]) * band_inv[i] * ps;
+        for (int k = band[i]; k < band[i + 1]; k++, j += 1, in++, P++) {
+            cpx x = {(*in)[0] * xs + a * (*P)[0], (*in)[1] * xs + a * (*P)[1]};
+            ST(x, out, 1);
             a += da;
-            float t = xr * xr + xi * xi;
+            float t = x.r * x.r + x.i * x.i;
             s += t;
             f += t * j;
         }
-        band_add(newE, i, s, f);
+        band_add(e, i, s, f);
     }
-    band_finish(newE);
+    FENCE();
+    band_finish(newE, e);
+    out = X;
     for (int i = 0; i < NB; i++) {
-        r[i] = sqrtf(Ex[i] / (1e-8f + newE[i]));
-        st->lastg[i] = g[i] = maxf(g[i], .6f * st->lastg[i]);
+        r[i + 1] = sqrtf(d->Ex[i] / (1e-8f + newE[i]));
+        gain[i + 1] = maxf(g[i], .6f * st->lastg[i]);
+        /* Less carries over when the level rises, so sudden noise stays out. */
+        st->lastg[i] = minf(1, gain[i + 1] * (d->Ex[i] + 1e-3f) / (next_Ex[i] + 1e-3f));
     }
-    for (int i = 0; i < NB - 1; i++) {
+    r[0] = r[1];
+    r[NB + 1] = r[NB];
+    gain[0] = gain[1];
+    gain[NB + 1] = gain[NB];
+    for (int i = 0; i <= NB; i++) {
         float a = r[i], da = (r[i + 1] - a) * band_inv[i];
-        float b = g[i], db = (g[i + 1] - b) * band_inv[i];
+        float b = gain[i], db = (gain[i + 1] - b) * band_inv[i];
         for (int k = band[i]; k < band[i + 1]; k++) {
+            cpx x;
             float t = a * b;
-            X[k].r *= t;
-            X[k].i *= t;
+            LD(x, out, 0);
+            x.r *= t;
+            x.i *= t;
+            ST(x, out, 1);
             a += da;
             b += db;
         }
     }
-    memset(X + TOP_BIN, 0, (FRAME + 1 - TOP_BIN) * sizeof(cpx));
+    FENCE();
 }
 
 /* ---------- API ---------- */
@@ -819,11 +866,12 @@ static void init_tables(void)
         double s = sin(.5 * M_PI * (i + .5) / FRAME);
         window[i] = sin(.5 * M_PI * s * s) / sqrt(SPEC_POWER);
     }
-    for (int i = 0; i < NB; i++) {
-        for (int j = 0; j < NB; j++)
-            dct_tab[i][j] = cos((j + .5) * i * M_PI / NB) * sqrt((i ? 2. : 1.) / NB);
-        band_inv[i] = i < NB - 1 ? 1.f / (band[i + 1] - band[i]) : 0;
-    }
+    for (int i = 0; i < NB; i++)
+        for (int j = 0; j < NB / 2; j++) /* 22 is upstream's, from when NB was */
+            dct_tab[i][j] = cos((j + .5) * i * M_PI / NB) * sqrt((i ? 2. : 1.) / 22);
+    for (int i = 0; i <= NB; i++) band_inv[i] = 1.f / (band[i + 1] - band[i]);
+    for (int i = 0; i <= 2 * TANH_MAX * TANH_STEPS; i++)
+        tanh_tab[i] = tanh((double)i / TANH_STEPS - TANH_MAX);
 #define TWIDDLE(num, den) \
     (cpx){cos(2 * M_PI * (num) / (den)), -sin(2 * M_PI * (num) / (den))}
     for (int p = 0; p < 120; p++)
@@ -836,7 +884,7 @@ static void init_tables(void)
     tables_ready = 1;
 }
 
-int rnnoise_get_frame_size(void) { return FRAME; }
+int rnnoise_get_frame_size(void) { return 2 * FRAME; }
 
 /* Aligned for SIMD. External falls back to internal RAM if must is set. */
 static void *alloc(size_t size, int external, int must)
@@ -882,7 +930,8 @@ void rnnoise_destroy(DenoiseState *st)
     }
 }
 
-float rnnoise_process_frame(DenoiseState *st, float *out, const float *in)
+/* Takes in 480 samples. Returns 0 on digital silence, without features. */
+static int analyse(DenoiseState *st, const float *in, spectrum *s, float *feat)
 {
     int pos = st->frame * FRAME;
     float *h = st->hist + pos, *d = st->dec + pos / 2;
@@ -909,21 +958,49 @@ float rnnoise_process_frame(DenoiseState *st, float *out, const float *in)
         prev = next;
     }
     st->last_x = prev;
+    /* Most blocks stay in the pitch window for another frame or two. */
+    for (int i = pos / 2; i < (pos + FRAME) / 2; i += AC_BLOCK) {
+        const float *x = st->dec + i, *p = i ? x : st->dec + DEC;
+        autocorr(st->ac[i / AC_BLOCK], x, p[-1], p[-2], p[-3], p[-4]);
+    }
 
     cpx *X = st->w->X, *P = st->w->P;
-    float Ex[NB], Ep[NB], Exp[NB], f[N_FEAT], g[NB], vad = 0;
     int end = pos + FRAME;
     forward(st, X, (end + HIST - WIN) % HIST);
     int pitch = find_pitch(st, end / 2);
     forward(st, P, (end + 2 * HIST - WIN - pitch) % HIST);
-    energy(Ex, X);
-    energy_corr(Ep, Exp, X, P);
-    for (int i = 0; i < NB; i++) Exp[i] /= sqrtf(.001f + Ex[i] * Ep[i]);
+    energy(s, X);
+    energy_corr(s, X, P);
+    for (int i = 0; i < NB; i++) s->Exp[i] /= sqrtf(.001f + s->Ex[i] * s->Ep[i]);
+    return features(feat, s->Ex, s->Exp, pitch);
+}
 
-    if (features(st, f, Ex, Exp, pitch)) {
-        vad = run_net(st, g, f);
-        apply_gains(st, X, P, Ex, Ep, Exp, g);
+float rnnoise_process_frame(DenoiseState *st, float *out, const float *in)
+{
+    spectrum *s[3];
+    int heard[2], n = 0;
+    float g[2][NB + 1], vad = 0;
+    for (int i = 0; i < 3; i++) s[i] = &st->spec[(st->cur + i) % 3];
+    st->cur = (st->cur + 2) % 3;
+
+    for (int f = 0; f < 2; f++)
+        n += heard[f] = analyse(st, in + f * FRAME, s[f + 1], st->feat[2 + n]);
+    if (n) run_net(st, g, n);
+    n = 0;
+    for (int f = 0; f < 2; f++) {
+        cpx *X = st->w->X;
+        if (heard[f]) {
+            vad = maxf(vad, g[n][NB]);
+            apply_gains(st, X, s[f], s[f + 1]->Ex, g[n++]);
+        } else {
+            for (int i = 0; i <= NB; i++)
+                for (int k = band[i]; k < band[i + 1]; k++) {
+                    X[k].r = s[f]->X[k][0] * s[f]->x_scale[i];
+                    X[k].i = s[f]->X[k][1] * s[f]->x_scale[i];
+                }
+        }
+        memset(X + TOP_BIN, 0, (FRAME + 1 - TOP_BIN) * sizeof(cpx));
+        synthesis(st, out + f * FRAME, X);
     }
-    synthesis(st, out, X);
     return vad;
 }

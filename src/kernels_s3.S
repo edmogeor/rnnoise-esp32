@@ -34,45 +34,94 @@ rnn_dot16:
     retw.n
     .size rnn_dot16, . - rnn_dot16
 
-/* One row times one activation byte plane, result in \res. a9 = weights. */
-    .macro row_pass plane, res
-    ee.zero.accx
-    mov.n   a8, \plane
-    ee.vld.128.ip   q0, a9, 16
-    ee.vld.128.ip   q1, a8, 16
-    ee.vld.128.ip   q3, a8, 16
-    loopnez a7, 1f
-    ee.vmulas.s8.accx.ld.ip q2, a9, 16, q0, q1
-    ee.vld.128.ip   q1, a8, 16
-    ee.vmulas.s8.accx.ld.ip q0, a9, 16, q2, q3
-    ee.vld.128.ip   q3, a8, 16
-1:
-    ee.srs.accx \res, a11, 0
-    .endm
-
-/* void rnn_matvec(int32_t *out, const int8_t *w, const int8_t *hi,
- *                 const int8_t *lo, int rows, int n32)
- * out[r] = sum(w[r][i] * (256*hi[i] + lo[i])) over 32*n32 columns.
- * All inputs 16-byte aligned. Reads up to 32 bytes past hi/lo, 16 past w. */
+/* void rnn_matvec8(int32_t *out, const int8_t *w, const int8_t *x,
+ *                  int rows, int n32)
+ * out[r] = sum(w[r][i] * x[i]) over 32*n32 columns.
+ * All inputs 16-byte aligned. Reads up to 32 bytes past x, 16 past w. */
     .align 4
-    .global rnn_matvec
-    .type rnn_matvec, @function
-rnn_matvec:
+    .global rnn_matvec8
+    .type rnn_matvec8, @function
+rnn_matvec8:
     entry   a1, 16
     movi.n  a11, 0
+    ee.vld.128.ip   q0, a3, 16
 2:
-    mov.n   a9, a3
-    row_pass a4, a10
-    mov.n   a9, a3
-    row_pass a5, a12
-    addi    a3, a9, -16
-    slli    a10, a10, 8
-    add.n   a10, a10, a12
+    ee.zero.accx
+    mov.n   a8, a4
+    ee.vld.128.ip   q1, a8, 16
+    ee.vld.128.ip   q3, a8, 16
+    loopnez a6, 1f
+    ee.vmulas.s8.accx.ld.ip q2, a3, 16, q0, q1
+    ee.vld.128.ip   q1, a8, 16
+    ee.vmulas.s8.accx.ld.ip q0, a3, 16, q2, q3
+    ee.vld.128.ip   q3, a8, 16
+1:
+    ee.srs.accx a10, a11, 0
+    addi.n  a5, a5, -1
     s32i.n  a10, a2, 0
     addi.n  a2, a2, 4
-    addi.n  a6, a6, -1
-    bnez    a6, 2b
+    bnez    a5, 2b
     retw.n
-    .size rnn_matvec, . - rnn_matvec
+    .size rnn_matvec8, . - rnn_matvec8
+
+/* void rnn_matvec4(int32_t *out, const int8_t *w, const int8_t *x,
+ *                  int rows, int n32)
+ * 4-bit weights, two to a byte, so 16 bytes of w for each 32 of x:
+ * out[r] = sum(w[r][i] * x[i] + (int8_t)(16 * w[r][i]) * x[i + 16]).
+ * All inputs 16-byte aligned. Reads up to 16 bytes past w and x.
+ * ee.vmul keeps the low 8 bits, which drops the upper weight of each byte.
+ * Loads are fused into the multiplies, so 32 columns take 3 instructions. */
+    .macro mac4 next=a8, step=16
+    ee.vmul.s8.ld.incp      q2, a8, q3, q0, q7
+    ee.vmulas.s8.accx.ld.ip q0, a3, 16, q0, q1
+    ee.vmulas.s8.accx.ld.ip q1, \next, \step, q3, q2
+    .endm
+
+    .align 4
+    .global rnn_matvec4
+    .type rnn_matvec4, @function
+rnn_matvec4:
+    entry   a1, 16
+    movi    a8, 0x10101010
+    ee.movi.32.q    q7, a8, 0
+    ee.movi.32.q    q7, a8, 1
+    ee.movi.32.q    q7, a8, 2
+    ee.movi.32.q    q7, a8, 3
+    ssai    0                   /* ee.vmul shifts by this */
+    movi.n  a11, 0
+    ee.vld.128.ip   q0, a3, 16
+    bnei    a6, 4, 2f
+
+    /* 128 columns, as in every GRU: the loop is over rows, and the last load
+     * is already the start of x again. */
+    addi    a8, a4, 16
+    ee.vld.128.ip   q1, a4, 0
+    loopnez a5, 3f
+    ee.zero.accx
+    mac4
+    mac4
+    mac4
+    mac4    a4, 0
+    ee.srs.accx a10, a11, 0
+    addi    a8, a8, -112
+    s32i.n  a10, a2, 0
+    addi.n  a2, a2, 4
+3:
+    retw.n
+
+2:
+    ee.zero.accx
+    mov.n   a8, a4
+    ee.vld.128.ip   q1, a8, 16
+    loopnez a6, 1f
+    mac4
+1:
+    ee.srs.accx a10, a11, 0
+    addi.n  a5, a5, -1
+    s32i.n  a10, a2, 0
+    addi.n  a2, a2, 4
+    bnez    a5, 2b
+    retw.n
+    .size rnn_matvec4, . - rnn_matvec4
 
 #endif

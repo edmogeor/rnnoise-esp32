@@ -8,3 +8,5 @@ CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+# Longer cache lines suit the long runs of weights that are read each frame.
+CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y

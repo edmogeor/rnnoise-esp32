@@ -22,7 +22,7 @@ signals = {
     "voice_noise": lambda t: 5000 * voice(t) + noise(1000),
     "quiet": lambda t: 50 * voice(t) + noise(10),
     "clipped": lambda t: 60000 * voice(t) + noise(9000),
-    "gaps": lambda t: 0 if t % 2 > 1 else 5000 * voice(t) + noise(500),
+    "gaps": lambda t: 0 if t % 1.03 > 0.5 else 5000 * voice(t) + noise(500),
     "silence": lambda t: 0,
 }
 for name, f in signals.items():

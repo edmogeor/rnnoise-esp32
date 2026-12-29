@@ -21,10 +21,9 @@ An unofficial port of [RNNoise](https://github.com/xiph/rnnoise), a small neural
 
 ## Features
 
-- Full 48 kHz audio, with 10 ms of delay.
-- About 22 KB of internal RAM with PSRAM, or 37 KB without.
-- About 7 times fewer instructions than the original.
-- The same noise reduction as the original, to within 0.06 dB on 64 test clips.
+- Full 48 kHz audio in 20 ms frames. Latency is about 40 ms: 20 ms to fill a frame, and 20 ms in the denoiser.
+- A compact RNNoise v0.2 model, made with knowledge distillation and quantization-aware training, with mostly INT4 weights.
+- About 22 KB of internal RAM with PSRAM, or 51 KB without.
 - The same functions as the original, and a voice probability for each frame.
 
 ## Get started
@@ -47,24 +46,33 @@ You need the ESP32 core by Espressif, version 3.3 or newer. Download this reposi
 #include "rnnoise.h"
 
 DenoiseState *st = rnnoise_create(NULL);
-float frame[480];                       // 10 ms of 48 kHz mono, scaled to +-32768
+float frame[960];                       // 20 ms of 48 kHz mono, scaled to +-32768
 float voice = rnnoise_process_frame(st, frame, frame);
 rnnoise_destroy(st);
 ```
 
-Turn on PSRAM in your project if the board has it. Give the task that calls this at least 4 KB of stack. Create the state only while you need it, as destroying it frees all but 10 KB.
+Turn on PSRAM in your project if the board has it. Give the task that calls this at least 4 KB of stack. Create the state only while you need it, as destroying it frees all but 11 KB.
 
 ## Performance
 
 | | With PSRAM | Without |
 | --- | --- | --- |
-| Internal RAM, always | 10 KB | 10 KB |
-| Internal RAM for each stream | 12 KB | 27 KB |
-| PSRAM, shared by all streams | 97 KB | None |
-| PSRAM for each stream | 15 KB | None |
-| Flash | 109 KB | 109 KB |
+| Internal RAM, always | 11 KB | 11 KB |
+| Internal RAM for each stream | 12 KB | 41 KB |
+| PSRAM, shared by all streams | 222 KB | None |
+| PSRAM for each stream | 29 KB | None |
+| Flash | 233 KB | 233 KB |
 
-Each 10 ms frame takes about 282,000 instructions, against 1.93 million for the original. It also reads 96 KB of weights, which should take about 1.2 ms from octal PSRAM at 80 MHz, and longer from flash. Together that suggests 25% or more of one core at 240 MHz, but this is an estimate.
+Every 10 ms of audio takes about 331,000 instructions and reads about 111 KB of weights. In simulation, an early version needed 35% to 50% of one core at 240 MHz with octal PSRAM. A real board could need more, and reading the weights from flash will be slower. Setting `CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y` should help with reading them.
+
+Speech quality on 48 held-out noisy recordings, using wideband PESQ and extended STOI. Higher is better:
+
+| | PESQ | STOI |
+| --- | --- | --- |
+| Noisy recording | 1.68 | 74% |
+| RNNoise v0.1.1 | 1.93 | 77% |
+| This library | 2.17 | 80% |
+| RNNoise v0.2, full size | 2.33 | 83% |
 
 To time it on your board with ESP-IDF:
 
@@ -76,21 +84,36 @@ idf.py flash monitor
 
 With Arduino, run the **Benchmark** example.
 
+## Model
+
+The model has the RNNoise v0.2 architecture with narrower layers, and was trained from scratch on RNNoise's public speech and noise data.
+
+| | This library | RNNoise v0.2, full size |
+| --- | --- | --- |
+| Parameters | 368,000 | 2.9 million |
+| Convolution / GRU units | 96 / 128 | 128 / 384 |
+| Lookahead | 1 frame (10 ms) | 1 frame (10 ms) |
+
+- **Knowledge distillation:** the loss is an equal mix of the ground truth and the output of the full v0.2 model, the teacher.
+- **Quantization-aware training (QAT):** the later part of training used quantized weights in the forward pass, with a straight-through estimator.
+- **Quantization:** symmetric, with one scale per output channel. Weights are INT4 in the second convolution and the GRUs, and INT8 in the first and last layers. Activations are INT8, except for the input features, which are INT16.
+
 ## Limitations
 
-- Audio must be 48 kHz mono, in frames of 480 samples.
-- It uses the RNNoise v0.1.1 model. The v0.2 models are newer, but read over 1 MB of weights for each frame, which is too much for the ESP32-S3 in real time.
+- Audio must be 48 kHz mono, in frames of 960 samples, which is twice the original's.
 - Other models cannot be loaded.
-- The output is very close to the original's, but not identical. It matched to between 34 and 81 dB on the recordings tested.
+- The output is very close to the original code running the same network, but not identical. It matched to between 34 and 63 dB on the recordings tested.
 
 ## Development
 
 | Command | What it does |
 | --- | --- |
-| `test/run.sh path/to/rnnoise-v0.1.1` | Compares the output with the original on your computer. Add your own 48 kHz mono 16-bit raw recordings to test those instead. |
+| `test/run.sh path/to/rnnoise` | Compares the output with the original code running this network on your computer. Add your own 48 kHz mono 16-bit raw recordings to test those instead. |
 | `test/qemu.sh` | Builds for the ESP32-S3 and runs it in the emulator. Needs Docker. |
 
-Get the original with `git clone -b v0.1.1 https://github.com/xiph/rnnoise`.
+Get the original with `git clone https://github.com/xiph/rnnoise && git -C rnnoise checkout 70f1d25`. The `v0.2` tag is older and lacks some fixes, so it does not match.
+
+`tools/gen_weights.py` packs a trained checkpoint into `src/weights.h`.
 
 ## Donations
 

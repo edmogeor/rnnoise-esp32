@@ -1,12 +1,14 @@
-#!/bin/sh
-# usage: test/run.sh path/to/rnnoise-v0.1.1 [noisy.raw...]   (48 kHz mono s16le)
+#!/bin/bash
+# usage: test/run.sh path/to/rnnoise [noisy.raw...]   (48 kHz mono s16le)
 # Without recordings it makes its own test signals.
 set -e
 ref=$1; shift
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-for f in denoise rnn rnn_data pitch celt_lpc kiss_fft; do
-    ${CC:-cc} -O2 -w -I"$ref/include" -I"$ref/src" -c "$ref/src/$f.c" -o "$tmp/$f.o"
+# our model goes in first, in case upstream's own has been downloaded
+for f in "$here/upstream_model.c" "$ref"/src/{denoise,rnn,nnet,nnet_default,parse_lpcnet_weights,rnnoise_tables,pitch,celt_lpc,kiss_fft}.c; do
+    ${CC:-cc} -O2 -w -I"$ref/include" -I"$ref/src" -I"$here" -include "$here/rnnoise_data.h" \
+        -c "$f" -o "$tmp/$(basename "$f").o"
 done
 ld -r -o "$tmp/ref.o" "$tmp"/*.o
 objcopy --prefix-symbols=ref_ "$tmp/ref.o"

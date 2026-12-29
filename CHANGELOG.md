@@ -4,6 +4,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Each call takes 960 samples (20 ms) instead of 480, and the output is 20 ms behind the input instead of 10.
+- The RNNoise v0.1.1 network is replaced by a smaller v0.2 one, trained for this library. It removes more noise and keeps speech clearer.
+- It needs more memory: about 124 KB more flash and 139 KB more PSRAM, or 14 KB more internal RAM without PSRAM.
+
 ## [0.1.0-beta.1]
 
 First release. It has only been run in Espressif's emulator so far, so its speed on a real board is not known yet. [Benchmark results](https://github.com/edmogeor/rnnoise-esp32/issues/new/choose) are very welcome.

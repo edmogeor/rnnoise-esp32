@@ -25,9 +25,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: xiph/rnnoise
-          ref: 6cbfd53eb348a8d394e0757b4025c6ded34eb2b6 # v0.1.1
+          ref: 70f1d256acd4b34a572f999a05c87bf00b67730d # v0.2 plus fixes
           path: upstream
-      - run: python3 tools/gen_weights.py upstream/src/rnn_data.c | cmp - src/weights.h
       - run: test/run.sh upstream
 
   esp-idf:

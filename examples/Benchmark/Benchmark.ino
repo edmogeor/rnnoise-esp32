@@ -1,7 +1,7 @@
 // Times the denoiser on noise. Choose an ESP32-S3 board, and turn on PSRAM if it has any.
 #include <rnnoise.h>
 
-static float frame[480];  // 10 ms of 48 kHz mono, scaled to +-32768
+static float frame[960];  // 20 ms of 48 kHz mono, scaled to +-32768
 
 void setup() {
   Serial.begin(115200);
@@ -17,7 +17,7 @@ void setup() {
                 unsigned(internal - heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
                 unsigned(psram - heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
   uint32_t total = 0, worst = 0;
-  for (int i = 0; i < 300; ++i) {
+  for (int i = 0; i < 150; ++i) {
     for (float &sample : frame) sample = random(-3000, 3000);
     const uint32_t start = micros();
     rnnoise_process_frame(state, frame, frame);
@@ -26,8 +26,8 @@ void setup() {
     worst = max(worst, taken);
   }
   rnnoise_destroy(state);
-  Serial.printf("each 10 ms frame took %lu us on average, %lu us at worst\ndone\n",
-                (unsigned long)(total / 300), (unsigned long)worst);
+  Serial.printf("each 20 ms frame took %lu us on average, %lu us at worst\ndone\n",
+                (unsigned long)(total / 150), (unsigned long)worst);
 }
 
 void loop() {}

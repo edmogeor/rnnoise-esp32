@@ -10,8 +10,8 @@
 #include "rnnoise.h"
 
 int32_t rnn_dot16(const int16_t *x, const int16_t *y, int n24);
-void rnn_matvec(int32_t *out, const int8_t *w, const int8_t *hi,
-                const int8_t *lo, int rows, int n32);
+void rnn_matvec8(int32_t *out, const int8_t *w, const int8_t *x, int rows, int n32);
+void rnn_matvec4(int32_t *out, const int8_t *w, const int8_t *x, int rows, int n32);
 
 static int16_t a[600] __attribute__((aligned(16))), b[600] __attribute__((aligned(16)));
 
@@ -34,15 +34,28 @@ static void check_kernels(void)
             }
         }
         /* same bytes, reused as weights and activations */
-        const int8_t *w = (int8_t *)b, *hi = (int8_t *)a, *lo = (int8_t *)a + 256;
+        const int8_t *w = (int8_t *)b, *x = (int8_t *)a;
         int n32 = 1 + round % 7, rows = 5;
         int32_t out[5];
-        rnn_matvec(out, w, hi, lo, rows, n32);
+        rnn_matvec8(out, w, x, rows, n32);
         for (int r = 0; r < rows; r++) {
             int32_t s = 0;
-            for (int i = 0; i < 32 * n32; i++) s += w[32 * n32 * r + i] * (256 * hi[i] + lo[i]);
+            for (int i = 0; i < 32 * n32; i++) s += w[32 * n32 * r + i] * x[i];
             if (s != out[r]) {
-                printf("FAIL matvec n32=%d row=%d: %ld != %ld\n", n32, r, (long)out[r], (long)s);
+                printf("FAIL matvec8 n32=%d row=%d: %ld != %ld\n", n32, r, (long)out[r], (long)s);
+                abort();
+            }
+        }
+        rnn_matvec4(out, w, x, rows, n32);
+        for (int r = 0; r < rows; r++) {
+            int32_t s = 0;
+            for (int i = 0; i < 16 * n32; i++) {
+                int8_t v = w[16 * n32 * r + i], low = 16 * v;
+                int j = i / 16 * 32 + i % 16;
+                s += v * x[j] + low * x[j + 16];
+            }
+            if (s != out[r]) {
+                printf("FAIL matvec4 n32=%d row=%d: %ld != %ld\n", n32, r, (long)out[r], (long)s);
                 abort();
             }
         }
@@ -67,25 +80,25 @@ void app_main(void)
            (unsigned)(in - heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
            (unsigned)(ext - heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
 
-    static float x[480];
+    static float x[960];
     uint32_t total = 0, worst = 0;
-    const int frames = 300;
+    const int frames = 150;
     for (int f = 0; f < frames; f++) {
-        for (int i = 0; i < 480; i++) {
-            float t = (f * 480 + i) / 48000.f, v = 0;
+        for (int i = 0; i < 960; i++) {
+            float t = (f * 960 + i) / 48000.f, v = 0;
             /* 150 Hz buzz, on and off twice a second, over white noise */
             for (int h = 1; h < 8; h++) v += sinf(6.2831853f * 150 * h * t) / h;
-            x[i] = (f / 25 & 1 ? 4000 * v : 0) + (int)(rand() % 1001) - 500;
+            x[i] = (f / 12 & 1 ? 4000 * v : 0) + (int)(rand() % 1001) - 500;
         }
         uint32_t c = esp_cpu_get_cycle_count();
         rnnoise_process_frame(st, x, x);
         c = esp_cpu_get_cycle_count() - c;
         total += c;
         if (c > worst) worst = c;
-        if (f % 20 == 0) vTaskDelay(1);
+        if (f % 10 == 0) vTaskDelay(1);
     }
-    float budget = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * 10000.f;
-    printf("cycles per frame: avg %lu, worst %lu = %.1f%% / %.1f%% of one core at %d MHz\n",
+    float budget = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * 20000.f; /* a call takes 20 ms of audio */
+    printf("cycles per 20 ms: avg %lu, worst %lu = %.1f%% / %.1f%% of one core at %d MHz\n",
            (unsigned long)(total / frames), (unsigned long)worst,
            100 * (total / frames) / budget, 100 * worst / budget,
            CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);
