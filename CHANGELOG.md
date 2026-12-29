@@ -2,6 +2,18 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-beta.3]
+
+The sound and the functions are the same as in v0.2.0-beta.2. It has still only been run in Espressif's emulator, so its speed on a real board is not known yet. [Benchmark results](https://github.com/edmogeor/rnnoise-esp32/issues/new/choose) are very welcome.
+
+### Added
+
+- The trained model and the training script, in `training/`.
+
+### Changed
+
+- Skips work on sound above 20 kHz, which is always muted. This saves about 0.3% of the instructions.
+
 ## [0.2.0-beta.2]
 
 Simpler to use: audio goes in and out as ordinary 16-bit samples. It has still only been run in Espressif's emulator, so its speed on a real board is not known yet. [Benchmark results](https://github.com/edmogeor/rnnoise-esp32/issues/new/choose) are very welcome.
