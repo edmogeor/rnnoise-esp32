@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack a trained model, with weights already rounded, for the SIMD kernels. Needs PyTorch.
 
-usage: gen_weights.py best-96x128.pt > src/weights.h
+usage: gen_weights.py model.pt > src/weights.h
 
 One row per neuron, zero padded to 32 columns, and one scale per row. GRU rows
 are ordered z, r, h for each neuron, with their scales and biases together in k.

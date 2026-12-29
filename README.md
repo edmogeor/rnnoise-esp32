@@ -65,14 +65,23 @@ Turn on PSRAM in your project if the board has it. Give the task that calls this
 
 Every 10 ms of audio takes about 331,000 instructions and reads about 111 KB of weights. In simulation, an early version needed 35% to 50% of one core at 240 MHz with octal PSRAM. A real board could need more, and reading the weights from flash will be slower. Setting `CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y` should help with reading them.
 
-Speech quality on 48 held-out noisy recordings, using wideband PESQ and extended STOI. Higher is better:
+Speech quality on 48 noisy recordings, next to the noise reducers in Espressif's [ESP-SR](https://github.com/espressif/esp-sr) 3.0.0. Higher is better:
 
-| | PESQ | STOI |
-| --- | --- | --- |
-| Noisy recording | 1.68 | 74% |
-| RNNoise v0.1.1 | 1.93 | 77% |
-| This library | 2.17 | 80% |
-| RNNoise v0.2, full size | 2.33 | 83% |
+| | DNSMOS | PESQ | STOI |
+| --- | --- | --- | --- |
+| Noisy recording | 2.30 | 1.68 | 74% |
+| ESP-SR WebRTC | 2.37 | 1.85 | 75% |
+| ESP-SR NSNet2 | 2.62 | 2.20 | 78% |
+| ESP-SR NSNet4 | 2.73 | **2.22** | 79% |
+| RNNoise v0.1.1 | 2.56 | 1.93 | 77% |
+| **This library** | **2.83** | 2.20 | **81%** |
+| RNNoise v0.2, full size | 2.89 | 2.33 | 83% |
+| Clean recording | 3.13 | 4.64 | 100% |
+
+Bold marks the best result on an ESP32-S3. These are DNSMOS P.835 overall, wideband PESQ and extended STOI.
+
+> [!NOTE]
+> This test favours this library. The recordings were not used in training, but come from the same speech and noise collections, which ESP-SR's models may never have seen. Everything was scored at 16 kHz, as that is all ESP-SR's models support, while this library keeps the full 48 kHz. ESP-SR ran in Espressif's emulator with its default models, and WebRTC in its medium mode. This library's code ran on a computer.
 
 To time it on your board with ESP-IDF:
 
@@ -102,7 +111,7 @@ The model has the RNNoise v0.2 architecture with narrower layers, and was traine
 
 - Audio must be 48 kHz mono, in frames of 960 samples, which is twice the original's.
 - Other models cannot be loaded.
-- The output is very close to the original code running the same network, but not identical. It matched to between 34 and 63 dB on the recordings tested.
+- The output is very close to the original code running the same network, but not identical. It matched to between 35 and 61 dB on the recordings tested.
 
 ## Development
 
