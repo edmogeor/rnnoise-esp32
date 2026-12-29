@@ -1,4 +1,4 @@
-version: "0.1.0-beta.1"
+version: "0.2.0-beta.1"
 description: RNNoise speech denoising, optimised for the ESP32-S3
 url: https://github.com/edmogeor/rnnoise-esp32
 license: BSD-3-Clause
