@@ -67,21 +67,21 @@ Every 10 ms of audio takes about 331,000 instructions and reads about 111 KB of 
 
 Speech quality on 48 noisy recordings, next to the noise reducers in Espressif's [ESP-SR](https://github.com/espressif/esp-sr) 3.0.0. Higher is better:
 
-| | DNSMOS | PESQ | STOI |
-| --- | --- | --- | --- |
-| Noisy recording | 2.30 | 1.68 | 74% |
-| ESP-SR WebRTC | 2.37 | 1.85 | 75% |
-| ESP-SR NSNet2 | 2.62 | 2.20 | 78% |
-| ESP-SR NSNet4 | 2.73 | **2.22** | 79% |
-| RNNoise v0.1.1 | 2.56 | 1.93 | 77% |
-| **This library** | **2.83** | 2.20 | **81%** |
-| RNNoise v0.2, full size | 2.89 | 2.33 | 83% |
-| Clean recording | 3.13 | 4.64 | 100% |
+| | Sample rate | DNSMOS | PESQ | STOI |
+| --- | --- | --- | --- | --- |
+| Noisy recording | 48 kHz | 2.30 | 1.68 | 74% |
+| ESP-SR WebRTC | 16 kHz | 2.37 | 1.85 | 75% |
+| ESP-SR NSNet2 | 16 kHz | 2.62 | 2.20 | 78% |
+| ESP-SR NSNet4 | 16 kHz | 2.73 | **2.22** | 79% |
+| RNNoise v0.1.1 | 48 kHz | 2.56 | 1.93 | 77% |
+| **This library** | **48 kHz** | **2.83** | 2.20 | **81%** |
+| RNNoise v0.2, full size | 48 kHz | 2.89 | 2.33 | 83% |
+| Clean recording | 48 kHz | 3.13 | 4.64 | 100% |
 
 Bold marks the best result on an ESP32-S3. These are DNSMOS P.835 overall, wideband PESQ and extended STOI.
 
 > [!NOTE]
-> This test favours this library. The recordings were not used in training, but come from the same speech and noise collections, which ESP-SR's models may never have seen. Everything was scored at 16 kHz, as that is all ESP-SR's models support, while this library keeps the full 48 kHz. ESP-SR ran in Espressif's emulator with its default models, and WebRTC in its medium mode. This library's code ran on a computer.
+> This test favours this library. The recordings were not used in training, but come from the same speech and noise collections, which ESP-SR's models may never have seen. ESP-SR ran at 16 kHz, which carries sound up to 8 kHz, while this library keeps sound up to 20 kHz. Everything was scored at 16 kHz, so the scores do not show that difference. ESP-SR ran in Espressif's emulator with its default models, and WebRTC in its medium mode. This library's code ran on a computer.
 
 To time it on your board with ESP-IDF:
 
