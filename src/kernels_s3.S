@@ -67,13 +67,15 @@ rnn_matvec8:
 /* void rnn_matvec4(int32_t *out, const int8_t *w, const int8_t *x,
  *                  int rows, int n32)
  * 4-bit weights, two to a byte, so 16 bytes of w for each 32 of x:
- * out[r] = sum(w[r][i] * x[i] + (int8_t)(16 * w[r][i]) * x[i + 16]).
+ * out[r] = 16 * sum(high * x[i] + low * x[i + 16]), for each half of w[r][i].
  * All inputs 16-byte aligned. Reads up to 16 bytes past w and x.
- * ee.vmul keeps the low 8 bits, which drops the upper weight of each byte.
- * Loads are fused into the multiplies, so 32 columns take 3 instructions. */
+ * ee.andq drops the low weight of each byte. ee.vmul by 16 keeps the low 8 bits,
+ * which drops the high one.
+ * Loads are fused into the multiplies, so 32 columns take 4 instructions. */
     .macro mac4 next=a8, step=16
+    ee.andq                 q4, q0, q6
     ee.vmul.s8.ld.incp      q2, a8, q3, q0, q7
-    ee.vmulas.s8.accx.ld.ip q0, a3, 16, q0, q1
+    ee.vmulas.s8.accx.ld.ip q0, a3, 16, q4, q1
     ee.vmulas.s8.accx.ld.ip q1, \next, \step, q3, q2
     .endm
 
@@ -87,6 +89,11 @@ rnn_matvec4:
     ee.movi.32.q    q7, a8, 1
     ee.movi.32.q    q7, a8, 2
     ee.movi.32.q    q7, a8, 3
+    movi            a8, 0xf0f0f0f0
+    ee.movi.32.q    q6, a8, 0
+    ee.movi.32.q    q6, a8, 1
+    ee.movi.32.q    q6, a8, 2
+    ee.movi.32.q    q6, a8, 3
     ssai    0                   /* ee.vmul shifts by this */
     movi.n  a11, 0
     ee.vld.128.ip   q0, a3, 16

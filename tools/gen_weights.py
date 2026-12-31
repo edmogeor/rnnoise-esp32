@@ -5,8 +5,8 @@ usage: gen_weights.py training/final-96x128.pt > src/weights.h
 
 One row per neuron, zero padded to 32 columns, and one scale per row. GRU rows
 are ordered z, r, h for each neuron, with their scales and biases together in k.
-4-bit layers hold two weights per byte, as
-16 * w[i] + w[i + 16] for each 32 columns, see rnn_matvec4 in kernels_s3.S.
+4-bit layers hold two weights per byte, w[i] in the high half and w[i + 16] in
+the low, for each 32 columns, see rnn_matvec4 in kernels_s3.S.
 """
 import sys
 
@@ -18,30 +18,21 @@ saved = torch.load(sys.argv[1], map_location="cpu", weights_only=True)
 model = {k: v.double() for k, v in saved["model"].items()}
 
 
-def pack(w, bits, packed_input=False):
-    """Weights are already rounded, so the scale follows from each row's peak.
-
-    See pack() in rnnoise.c for packed inputs. In each 32, the second 16 are less
-    1/16 of the first, which 4-bit weights undo by how they share bytes, and
-    8-bit ones by adding that much here.
-    """
-    if packed_input:
-        w = w.reshape(len(w), -1, 2, 16).clone()
-        w[:, :, 0] += w[:, :, 1] / 16
-        w = w.flatten(1)
+def pack(w, bits):
+    """Weights are already rounded, so the scale follows from each row's peak."""
     top = 2 ** (bits - 1) - 1
     scale = w.abs().amax(1, keepdim=True) / top
     q = torch.round(w / scale)
-    assert packed_input or (q * scale - w).abs().max() < 1e-5, "not rounded weights"
+    assert (q * scale - w).abs().max() < 1e-5, "not rounded weights"
     q = torch.nn.functional.pad(q, (0, -w.shape[1] % 32))
     if bits == 4:
         q = q.reshape(len(q), -1, 2, 16)
-        q = 16 * q[:, :, 0] + q[:, :, 1]
+        q = 16 * q[:, :, 0] + q[:, :, 1] % 16
     return q.int().flatten().tolist(), scale.flatten().tolist()
 
 
-def dense(w, bias, bits, packed_input=False):
-    w, scale = pack(w, bits, packed_input)
+def dense(w, bias, bits):
+    w, scale = pack(w, bits)
     return [("int8_t", "w", w), ("float", "scale", scale), ("float", "bias", bias.tolist())]
 
 
@@ -73,7 +64,7 @@ layers = [
     ("gru", [gru(f"gru{i}") for i in (1, 2, 3)]),
     # the voice probability is the last row
     ("out", dense(torch.cat([model["dense_out.weight"], model["vad_dense.weight"]]),
-                  torch.cat([model["dense_out.bias"], model["vad_dense.bias"]]), 8, True)),
+                  torch.cat([model["dense_out.bias"], model["vad_dense.bias"]]), 8)),
 ]
 
 

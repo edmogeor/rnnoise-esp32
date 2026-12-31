@@ -52,7 +52,7 @@ static void check_kernels(void)
             for (int i = 0; i < 16 * n32; i++) {
                 int8_t v = w[16 * n32 * r + i], low = 16 * v;
                 int j = i / 16 * 32 + i % 16;
-                s += v * x[j] + low * x[j + 16];
+                s += (v & ~15) * x[j] + low * x[j + 16];
             }
             if (s != out[r]) {
                 printf("FAIL matvec4 n32=%d row=%d: %ld != %ld\n", n32, r, (long)out[r], (long)s);

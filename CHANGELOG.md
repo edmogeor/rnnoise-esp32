@@ -17,6 +17,10 @@ It has been timed on one board, with generated audio. It has not been tried with
 
 - Timings from a real board, and how to set 64-byte cache lines in ESP-IDF and Arduino, which makes it about 18% faster.
 
+### Changed
+
+- The two 4-bit weights in each byte are now separated exactly, instead of correcting for the overlap elsewhere. The code is simpler, and layer inputs are rounded in slightly finer steps. The board timings are from just before this change, which is expected to add about 0.4% of a core.
+
 ## [0.2.0-beta.3]
 
 The sound and the functions are the same as in v0.2.0-beta.2. It has still only been run in Espressif's emulator, so its speed on a real board is not known yet. [Benchmark results](https://github.com/edmogeor/rnnoise-esp32/issues/new/choose) are very welcome.

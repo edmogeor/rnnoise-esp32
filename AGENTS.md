@@ -23,7 +23,6 @@ Run both after changing `src/`.
 ## Traps
 
 - The S3's 64 and 128-bit loads ignore the low address bits, so misaligned data is silently wrong, and only on the S3. Keep `cpx` 8-byte and SIMD buffers 16-byte aligned.
-- `rnn_matvec4` packs two weights per byte in a way that needs `matvec4()` to adjust the activations. Change them together.
 - The kernels read past the end of their inputs. Keep the padding.
 - `double`, `fmaxf` and `fminf` are slow library calls on the S3. Keep them out of the audio path.
 - Test against upstream commit `70f1d25`, not its `v0.2` tag, which lacks some fixes.

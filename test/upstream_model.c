@@ -22,12 +22,9 @@ static LinearLayer layer(const int8_t *w, const float *scale, const float *bias,
             float v;
             if (bits == 8) {
                 v = w[row * padded + c];
-                /* gen_weights.py added this for packed inputs */
-                if (cols == 512 && c % 32 < 16) v -= w[row * padded + c + 16] / 16.f;
             } else {
                 int byte = w[row * padded / 2 + c / 32 * 16 + c % 16];
-                int low = ((byte + 8) & 15) - 8;
-                v = c % 32 < 16 ? (byte - low) / 16 : low;
+                v = c % 32 < 16 ? byte >> 4 : ((byte + 8) & 15) - 8;
             }
             out[c * rows + r] = v * s;
         }

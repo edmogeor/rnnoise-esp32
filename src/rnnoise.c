@@ -150,7 +150,7 @@ void rnn_matvec4(int32_t *out, const int8_t *w, const int8_t *x, int rows, int n
         int32_t s = 0;
         for (int i = 0; i < 16 * n32; i++) {
             int j = i + (i & ~15);  /* skips the second half of each 32 */
-            s += w[i] * x[j] + (int8_t)(16 * w[i]) * x[j + 16];
+            s += (w[i] & ~15) * x[j] + (int8_t)(16 * w[i]) * x[j + 16];
         }
         *out++ = s;
     }
@@ -731,18 +731,11 @@ static void conv1(scratch *w, float *out, const float *x)
                         W->conv1.bias[i]);
 }
 
-/* Layer outputs, all within +-1, to 8 bits for the next ones. Two 4-bit weights
- * share a byte, 16*a + b, which the kernel uses whole in place of 16*a. So take
- * that extra b*x[i] off beforehand. gen_weights.py allows for it in 8-bit ones. */
-#define SCALE 119.f   /* leaves room for that */
+/* Layer outputs, all within +-1, to 8 bits for the next ones. */
+#define SCALE 127.f
 static void pack(int8_t *out, const float *x, int n)
 {
-    for (int i = 0; i < n; i += 32)
-        for (int j = i; j < i + 16; j++) {
-            int a = (int)(x[j] * SCALE + 128.5f) - 128;
-            out[j] = a;
-            out[j + 16] = (int)(x[j + 16] * SCALE - a * (1.f / 16) + 128.5f) - 128;
-        }
+    for (int i = 0; i < n; i++) out[i] = (int)(x[i] * SCALE + 128.5f) - 128;
 }
 
 /* Runs 1 or 2 frames from st->feat[2]. Each matrix is used for both before
